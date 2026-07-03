@@ -1,6 +1,10 @@
-import { useState, useEffect } from "react";
+import { useState, useEffect, useCallback } from "react";
 import { useQueryClient } from "@tanstack/react-query";
-import { Sun, Moon, Search, RefreshCw, AlertTriangle, ArrowDown, ArrowUp, ArrowUpDown } from "lucide-react";
+import {
+  Sun, Moon, Search, RefreshCw, AlertCircle,
+  ArrowDown, ArrowUp, Calendar, LayoutGrid,
+  Package, Timer, Trophy, Clock,
+} from "lucide-react";
 import { useTheme } from "@/components/theme-provider";
 import { useDebounce } from "@/hooks/use-debounce";
 import {
@@ -11,344 +15,406 @@ import {
   getGetClustersQueryKey,
   getGetStoresQueryKey,
 } from "@workspace/api-client-react";
-import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Badge } from "@/components/ui/badge";
 import { Skeleton } from "@/components/ui/skeleton";
 import {
-  Table,
-  TableBody,
-  TableCell,
-  TableHead,
-  TableHeader,
-  TableRow,
+  Table, TableBody, TableCell, TableHead,
+  TableHeader, TableRow,
 } from "@/components/ui/table";
 
 type SortField = "rank" | "date" | "store" | "completedOrders" | "avgInstoreTime" | "avgU2o" | "ppi" | "pat";
 type SortOrder = "asc" | "desc";
 
+const CLUSTER_COLORS: Record<string, string> = {
+  HEM: "#22c55e",
+  KUS: "#3b82f6",
+  MUM: "#a855f7",
+  DEL: "#06b6d4",
+  BLR: "#10b981",
+};
+
+const CITY_CLUSTERS = ["MUM", "DEL", "BLR"];
+
+function getInstoreClass(time: number) {
+  if (time > 3.5) return { bg: "bg-red-500/20 text-red-400 border-red-500/40" };
+  if (time >= 2.5) return { bg: "bg-amber-500/20 text-amber-400 border-amber-500/40" };
+  return { bg: "bg-emerald-500/20 text-emerald-400 border-emerald-500/40" };
+}
+
+function getPpiClass(ppi: number) {
+  if (ppi > 30) return "bg-red-500/20 text-red-400 border-red-500/40";
+  if (ppi >= 20) return "bg-amber-500/20 text-amber-400 border-amber-500/40";
+  return "bg-emerald-500/20 text-emerald-400 border-emerald-500/40";
+}
+
+function getU2oClass(u2o: number) {
+  if (u2o > 7.0) return "text-amber-400";
+  if (u2o < 5.5) return "text-emerald-400";
+  return "text-foreground";
+}
+
 export default function Dashboard() {
   const queryClient = useQueryClient();
   const { theme, setTheme } = useTheme();
 
-  const [refreshCountdown, setRefreshCountdown] = useState(60);
+  const [countdown, setCountdown] = useState(60);
   const [selectedCluster, setSelectedCluster] = useState<string | undefined>();
   const [search, setSearch] = useState("");
   const debouncedSearch = useDebounce(search, 300);
-  
   const [sortField, setSortField] = useState<SortField>("avgInstoreTime");
   const [sortOrder, setSortOrder] = useState<SortOrder>("desc");
 
-  // API Hooks
-  const { 
-    data: summaryData, 
-    isLoading: isSummaryLoading,
-    isError: isSummaryError,
-    refetch: refetchSummary
-  } = useGetDashboardSummary({ query: { enabled: true, queryKey: getGetDashboardSummaryQueryKey() } });
+  const { data: summary, isLoading: loadingSummary, isError: errSummary, refetch: refetchSummary } =
+    useGetDashboardSummary({ query: { enabled: true, queryKey: getGetDashboardSummaryQueryKey() } });
 
-  const { 
-    data: clustersData, 
-    isLoading: isClustersLoading,
-    isError: isClustersError,
-    refetch: refetchClusters
-  } = useGetClusters({ query: { enabled: true, queryKey: getGetClustersQueryKey() } });
+  const { data: clusters, isLoading: loadingClusters, isError: errClusters, refetch: refetchClusters } =
+    useGetClusters({ query: { enabled: true, queryKey: getGetClustersQueryKey() } });
 
-  const { 
-    data: storesData, 
-    isLoading: isStoresLoading,
-    isError: isStoresError,
-    refetch: refetchStores
-  } = useGetStores(
-    { cluster: selectedCluster, search: debouncedSearch },
-    { query: { enabled: true, queryKey: getGetStoresQueryKey({ cluster: selectedCluster, search: debouncedSearch }) } }
-  );
+  const storeParams = { cluster: selectedCluster, search: debouncedSearch };
+  const { data: stores, isLoading: loadingStores, isError: errStores, refetch: refetchStores } =
+    useGetStores(storeParams, { query: { enabled: true, queryKey: getGetStoresQueryKey(storeParams) } });
 
-  const hasError = isSummaryError || isClustersError || isStoresError;
+  const hasError = errSummary || errClusters || errStores;
 
-  // Manual refresh
-  const handleRefresh = () => {
+  const handleRefresh = useCallback(() => {
+    queryClient.invalidateQueries({ queryKey: getGetDashboardSummaryQueryKey() });
+    queryClient.invalidateQueries({ queryKey: getGetClustersQueryKey() });
+    queryClient.invalidateQueries({ queryKey: getGetStoresQueryKey(storeParams) });
     refetchSummary();
     refetchClusters();
     refetchStores();
-    setRefreshCountdown(60);
-  };
+    setCountdown(60);
+  }, [queryClient, refetchSummary, refetchClusters, refetchStores, storeParams]);
 
-  // Auto refresh
   useEffect(() => {
-    const interval = setInterval(() => {
-      setRefreshCountdown((prev) => {
-        if (prev <= 1) {
-          handleRefresh();
-          return 60;
-        }
+    const id = setInterval(() => {
+      setCountdown((prev) => {
+        if (prev <= 1) { handleRefresh(); return 60; }
         return prev - 1;
       });
     }, 1000);
-    return () => clearInterval(interval);
+    return () => clearInterval(id);
   }, [handleRefresh]);
 
-  // Sort logic
   const handleSort = (field: SortField) => {
-    if (sortField === field) {
-      setSortOrder(sortOrder === "asc" ? "desc" : "asc");
-    } else {
-      setSortField(field);
-      setSortOrder("desc");
-    }
+    if (sortField === field) setSortOrder(o => o === "asc" ? "desc" : "asc");
+    else { setSortField(field); setSortOrder("desc"); }
   };
 
-  const sortedStores = storesData ? [...storesData].sort((a, b) => {
-    const modifier = sortOrder === "asc" ? 1 : -1;
-    if (a[sortField] < b[sortField]) return -1 * modifier;
-    if (a[sortField] > b[sortField]) return 1 * modifier;
-    return 0;
+  const sortedStores = stores ? [...stores].sort((a, b) => {
+    const mod = sortOrder === "asc" ? 1 : -1;
+    return a[sortField] < b[sortField] ? -1 * mod : a[sortField] > b[sortField] ? 1 * mod : 0;
   }) : [];
 
-  // Color helpers
-  const getInstoreTimeColor = (time: number) => {
-    if (time > 3.5) return "bg-red-500/20 text-red-500 hover:bg-red-500/30 border-red-500/50";
-    if (time >= 2.5) return "bg-yellow-500/20 text-yellow-500 hover:bg-yellow-500/30 border-yellow-500/50";
-    return "bg-green-500/20 text-green-500 hover:bg-green-500/30 border-green-500/50";
-  };
-
-  const getPpiColor = (ppi: number) => {
-    if (ppi > 30) return "bg-red-500/20 text-red-500 hover:bg-red-500/30 border-red-500/50";
-    if (ppi >= 20) return "bg-yellow-500/20 text-yellow-500 hover:bg-yellow-500/30 border-yellow-500/50";
-    return "bg-green-500/20 text-green-500 hover:bg-green-500/30 border-green-500/50";
-  };
-
-  const getU2oColor = (u2o: number) => {
-    if (u2o > 7.0) return "text-yellow-500";
-    if (u2o < 5.0) return "text-green-500";
-    return "";
+  const SortIcon = ({ field }: { field: SortField }) => {
+    if (sortField !== field) return null;
+    return sortOrder === "asc" ? <ArrowUp className="w-3 h-3 ml-1 inline" /> : <ArrowDown className="w-3 h-3 ml-1 inline" />;
   };
 
   return (
-    <div className="min-h-screen bg-background text-foreground flex flex-col font-sans">
-      {/* 1. Header Bar */}
-      <header className="sticky top-0 z-50 flex items-center justify-between px-6 py-3 border-b border-border bg-background/95 backdrop-blur supports-[backdrop-filter]:bg-background/60">
-        <div className="flex items-center gap-4">
-          <div className="font-bold text-lg tracking-tight">az amazonLSN <span className="text-muted-foreground font-normal">/ WAREHOUSE OPS</span></div>
-          <Badge variant="outline" className="bg-green-500/20 text-green-500 border-green-500/50 uppercase font-mono text-[10px] tracking-wider ml-4 rounded-full px-2 py-0.5">Live</Badge>
-          {hasError && (
-            <Badge variant="destructive" className="flex items-center gap-1 font-mono text-[10px] uppercase rounded-full">
-              <AlertTriangle className="w-3 h-3" /> Error - check logs
-            </Badge>
-          )}
-        </div>
-        <div className="absolute left-1/2 -translate-x-1/2 font-semibold hidden md:block">
-          Live In-Store Time Dashboard
-        </div>
+    <div className="min-h-screen bg-background text-foreground flex flex-col">
+      {/* ── Header ── */}
+      <header className="sticky top-0 z-50 flex items-center justify-between px-5 py-2.5 border-b border-border/60 bg-background/95 backdrop-blur supports-[backdrop-filter]:bg-background/80">
+        {/* Logo */}
         <div className="flex items-center gap-3">
-          <div className="text-xs font-mono text-muted-foreground mr-2">
-            &lt; {refreshCountdown}s
+          <div className="flex items-center justify-center w-9 h-9 rounded-md bg-amber-500 text-white font-black text-sm select-none">
+            az
           </div>
-          <Button variant="ghost" size="icon" onClick={() => setTheme(theme === "dark" ? "light" : "dark")}>
+          <div className="leading-tight">
+            <div className="font-bold text-base tracking-tight text-foreground">
+              amazon<span className="text-amber-400">LSN</span>
+            </div>
+            <div className="text-[10px] font-semibold tracking-widest text-muted-foreground uppercase">
+              Warehouse Ops
+            </div>
+          </div>
+          <div className="hidden md:block text-muted-foreground/40 text-lg font-light ml-2">|</div>
+          <div className="hidden md:block text-sm text-muted-foreground font-medium ml-1">
+            Live In-Store Time Dashboard
+          </div>
+        </div>
+
+        {/* Right controls */}
+        <div className="flex items-center gap-2">
+          <div className="flex items-center gap-1.5 bg-emerald-500/10 border border-emerald-500/30 rounded-full px-2.5 py-1">
+            <span className="w-1.5 h-1.5 rounded-full bg-emerald-500 animate-pulse" />
+            <span className="text-[11px] font-bold text-emerald-400 tracking-wider uppercase">Live</span>
+          </div>
+          {hasError && (
+            <div className="flex items-center gap-1 bg-red-500/10 border border-red-500/30 rounded-full px-2.5 py-1 cursor-pointer">
+              <AlertCircle className="w-3 h-3 text-red-400" />
+              <span className="text-[11px] font-semibold text-red-400">Error — check logs</span>
+            </div>
+          )}
+          <div className="text-[11px] font-mono text-muted-foreground border border-border/50 rounded px-2 py-1 bg-muted/20">
+            &lt; {countdown}s
+          </div>
+          <Button
+            variant="ghost"
+            size="icon"
+            className="w-8 h-8 rounded-full"
+            onClick={() => setTheme(theme === "dark" ? "light" : "dark")}
+            data-testid="button-theme-toggle"
+          >
             {theme === "dark" ? <Sun className="w-4 h-4" /> : <Moon className="w-4 h-4" />}
           </Button>
-          <Button onClick={handleRefresh} className="bg-orange-500 hover:bg-orange-600 text-white gap-2 h-8 text-xs font-semibold">
+          <Button
+            onClick={handleRefresh}
+            className="bg-amber-500 hover:bg-amber-600 text-black font-bold gap-1.5 h-8 px-3 text-xs rounded-md"
+            data-testid="button-refresh"
+          >
             <RefreshCw className="w-3 h-3" /> Refresh Now
           </Button>
         </div>
       </header>
 
-      <main className="flex-1 p-6 flex flex-col gap-8 max-w-[1600px] mx-auto w-full">
-        {/* 2. Cluster Spotlight */}
+      <main className="flex-1 px-6 py-5 flex flex-col gap-6 max-w-[1680px] w-full mx-auto">
+        {/* ── Cluster Spotlight ── */}
         <section>
-          <div className="flex items-center gap-2 mb-4">
-            <h2 className="text-sm font-bold text-muted-foreground tracking-widest uppercase">Cluster Spotlight</h2>
-            <div className="w-1.5 h-1.5 rounded-full bg-green-500 animate-pulse"></div>
+          <div className="flex items-center justify-between mb-3">
+            <div className="flex items-center gap-2">
+              <span className="text-[11px] font-bold tracking-widest uppercase text-muted-foreground">
+                Cluster Spotlight
+              </span>
+              <span className="w-1.5 h-1.5 rounded-full bg-emerald-500 animate-pulse" />
+            </div>
+            <span className="text-[10px] font-bold tracking-wider uppercase border border-emerald-500/40 text-emerald-500 rounded px-2 py-0.5">
+              Live
+            </span>
           </div>
-          <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-4 xl:grid-cols-5 gap-4">
-            {isClustersLoading ? (
-              Array.from({ length: 5 }).map((_, i) => <Skeleton key={i} className="h-32 w-full rounded-xl" />)
-            ) : clustersData?.map((cluster) => (
-              <Card key={cluster.code} className="bg-card/50 backdrop-blur border-border/50 hover:border-primary/20 transition-colors shadow-sm cursor-pointer" onClick={() => setSelectedCluster(cluster.code === selectedCluster ? undefined : cluster.code)}>
-                <CardHeader className="p-4 pb-2">
-                  <CardTitle className="flex justify-between items-start text-base">
-                    <span>{cluster.name}</span>
-                  </CardTitle>
-                  <div className="text-[10px] text-muted-foreground font-mono tracking-tighter truncate mt-1">
-                    {cluster.storeCodes.join(' · ')}
+
+          <div className="grid grid-cols-2 md:grid-cols-3 lg:grid-cols-5 gap-3">
+            {loadingClusters
+              ? Array.from({ length: 5 }).map((_, i) => <Skeleton key={i} className="h-[160px] rounded-lg" />)
+              : clusters?.map((cluster) => (
+                <div
+                  key={cluster.code}
+                  className="border border-border/60 rounded-lg p-4 bg-card/50 hover:border-border transition-colors"
+                >
+                  {/* Cluster name + store info */}
+                  <div className="mb-2">
+                    <div className="font-bold text-sm text-foreground">{cluster.name}</div>
+                    {CITY_CLUSTERS.includes(cluster.code) ? (
+                      <div className="mt-1">
+                        <span className="text-[10px] bg-muted/60 text-muted-foreground rounded px-1.5 py-0.5 font-mono font-semibold">
+                          {cluster.code} · {cluster.storeCount} stores
+                        </span>
+                      </div>
+                    ) : (
+                      <div className="text-[10px] text-muted-foreground font-mono mt-1 leading-relaxed truncate">
+                        {cluster.storeCodes.join(" · ")}
+                      </div>
+                    )}
                   </div>
-                </CardHeader>
-                <CardContent className="p-4 pt-0">
-                  <div className="grid grid-cols-2 gap-y-4 gap-x-2 mt-4">
+
+                  {/* 4 metrics */}
+                  <div className="grid grid-cols-2 gap-y-3 gap-x-2 mt-3">
                     <div>
-                      <div className="text-xs text-muted-foreground uppercase font-semibold">Orders</div>
-                      <div className="text-xl font-bold font-mono">{cluster.totalOrders}</div>
+                      <div className="text-[10px] text-muted-foreground uppercase font-semibold tracking-wide">Orders</div>
+                      <div className="text-xl font-bold font-mono text-cyan-400">{cluster.totalOrders.toLocaleString()}</div>
                     </div>
                     <div>
-                      <div className="text-xs text-muted-foreground uppercase font-semibold">Instore</div>
-                      <div className="text-xl font-bold font-mono">{cluster.avgInstoreTime}</div>
+                      <div className="text-[10px] text-muted-foreground uppercase font-semibold tracking-wide">U2O</div>
+                      <div className="text-xl font-bold font-mono text-cyan-400">{cluster.avgU2o}</div>
                     </div>
                     <div>
-                      <div className="text-xs text-muted-foreground uppercase font-semibold">U2O</div>
-                      <div className="text-sm font-bold font-mono">{cluster.avgU2o}</div>
+                      <div className="text-[10px] text-muted-foreground uppercase font-semibold tracking-wide">Instore</div>
+                      <div className="text-lg font-bold font-mono text-cyan-400">{cluster.avgInstoreTime}</div>
                     </div>
                     <div>
-                      <div className="text-xs text-muted-foreground uppercase font-semibold">PPI</div>
-                      <div className="text-sm font-bold font-mono">{cluster.avgPpi}</div>
+                      <div className="text-[10px] text-muted-foreground uppercase font-semibold tracking-wide">PPI</div>
+                      <div className="text-lg font-bold font-mono text-foreground">{cluster.avgPpi}</div>
                     </div>
                   </div>
-                </CardContent>
-              </Card>
-            ))}
+                </div>
+              ))}
           </div>
         </section>
 
-        {/* 3. Network Summary */}
+        {/* ── Network Summary ── */}
         <section>
-          <h2 className="text-sm font-bold text-muted-foreground tracking-widest uppercase mb-4">Network Summary</h2>
-          <div className="grid grid-cols-2 md:grid-cols-3 lg:grid-cols-6 gap-4">
-            {isSummaryLoading ? (
-              Array.from({ length: 6 }).map((_, i) => <Skeleton key={i} className="h-24 w-full rounded-xl" />)
-            ) : summaryData && (
-              <>
-                <Card className="bg-card/30 border-border/50 shadow-sm flex flex-col justify-center p-4">
-                  <div className="text-xs text-muted-foreground uppercase font-semibold mb-1">Today (IST)</div>
-                  <div className="text-lg font-bold font-mono">{summaryData.date}</div>
-                </Card>
-                <Card className="bg-card/30 border-border/50 shadow-sm flex flex-col justify-center p-4">
-                  <div className="text-xs text-muted-foreground uppercase font-semibold mb-1">Active Stores</div>
-                  <div className="text-lg font-bold font-mono">{summaryData.activeStores}</div>
-                </Card>
-                <Card className="bg-card/30 border-border/50 shadow-sm flex flex-col justify-center p-4">
-                  <div className="text-xs text-muted-foreground uppercase font-semibold mb-1">Total Orders</div>
-                  <div className="text-lg font-bold font-mono">{summaryData.totalOrders.toLocaleString()}</div>
-                </Card>
-                <Card className="bg-card/30 border-border/50 shadow-sm flex flex-col justify-center p-4">
-                  <div className="text-xs text-muted-foreground uppercase font-semibold mb-1">Avg Instore</div>
-                  <div className="text-lg font-bold font-mono text-blue-500">{summaryData.avgInstoreTime} min</div>
-                </Card>
-                <Card className="bg-card/30 border-border/50 shadow-sm flex flex-col justify-center p-4">
-                  <div className="text-xs text-muted-foreground uppercase font-semibold mb-1">Best Instore</div>
-                  <div className="text-lg font-bold font-mono text-green-500">{summaryData.bestInstoreStore} <span className="text-sm text-muted-foreground ml-1">({summaryData.bestInstoreTime}m)</span></div>
-                </Card>
-                <Card className="bg-card/30 border-border/50 shadow-sm flex flex-col justify-center p-4">
-                  <div className="text-xs text-muted-foreground uppercase font-semibold mb-1">Last Updated</div>
-                  <div className="text-sm font-bold font-mono truncate">{summaryData.lastUpdated}</div>
-                </Card>
-              </>
-            )}
+          <div className="text-[11px] font-bold tracking-widest uppercase text-muted-foreground mb-3">
+            Network Summary
+          </div>
+          <div className="grid grid-cols-2 md:grid-cols-3 lg:grid-cols-6 gap-3">
+            {loadingSummary
+              ? Array.from({ length: 6 }).map((_, i) => <Skeleton key={i} className="h-[72px] rounded-lg" />)
+              : summary && (
+                <>
+                  <SummaryCard icon={<Calendar className="w-5 h-5 text-muted-foreground" />} label="Today (IST)">
+                    <span className="text-lg font-bold font-mono">{summary.date}</span>
+                  </SummaryCard>
+                  <SummaryCard icon={<LayoutGrid className="w-5 h-5 text-muted-foreground" />} label="Active Stores">
+                    <span className="text-2xl font-bold font-mono">{summary.activeStores}</span>
+                  </SummaryCard>
+                  <SummaryCard icon={<Package className="w-5 h-5 text-muted-foreground" />} label="Total Orders">
+                    <span className="text-2xl font-bold font-mono">{summary.totalOrders.toLocaleString()}</span>
+                  </SummaryCard>
+                  <SummaryCard icon={<Timer className="w-5 h-5 text-muted-foreground" />} label="Avg Instore Time">
+                    <span className="text-2xl font-bold font-mono text-cyan-400">{summary.avgInstoreTime}</span>
+                    <span className="text-sm text-muted-foreground ml-1">min</span>
+                  </SummaryCard>
+                  <SummaryCard icon={<Trophy className="w-5 h-5 text-amber-400" />} label="Best Instore">
+                    <span className="text-xl font-bold font-mono text-amber-400">{summary.bestInstoreStore}</span>
+                    <div className="text-[11px] text-muted-foreground font-mono">{summary.bestInstoreTime} min</div>
+                  </SummaryCard>
+                  <SummaryCard icon={<Clock className="w-5 h-5 text-muted-foreground" />} label="Last Updated">
+                    <span className="text-sm font-bold font-mono">{summary.lastUpdated}</span>
+                  </SummaryCard>
+                </>
+              )}
           </div>
         </section>
 
-        {/* 4. All Stores Performance */}
-        <section className="flex-1 flex flex-col min-h-[500px]">
-          <div className="flex flex-col md:flex-row md:items-center justify-between mb-4 gap-4">
-            <div className="flex items-center gap-3">
-              <h2 className="text-sm font-bold text-foreground tracking-widest uppercase">Store Rankings</h2>
-              {!isStoresLoading && storesData && (
-                <Badge variant="secondary" className="font-mono">{storesData.length}</Badge>
+        {/* ── All Stores Performance ── */}
+        <section className="flex-1 flex flex-col">
+          <div className="text-[11px] font-bold tracking-widest uppercase text-muted-foreground mb-3">
+            All Stores Performance
+          </div>
+
+          {/* Table controls */}
+          <div className="flex flex-col sm:flex-row sm:items-center justify-between mb-3 gap-3">
+            <div className="flex items-center gap-2">
+              <span className="text-sm font-bold text-foreground">Store Rankings</span>
+              {!loadingStores && stores && (
+                <span className="text-[11px] font-bold bg-muted/50 text-muted-foreground border border-border/60 rounded px-2 py-0.5">
+                  {stores.length} stores
+                </span>
               )}
             </div>
-            
-            <div className="flex flex-wrap items-center gap-2">
-              <div className="flex bg-muted/50 p-1 rounded-md">
-                <Button 
-                  variant={selectedCluster === undefined ? "secondary" : "ghost"} 
-                  size="sm" 
-                  className="h-7 text-xs px-3"
+
+            <div className="flex items-center gap-2 flex-wrap">
+              {/* Cluster filter buttons */}
+              <div className="flex items-center rounded-md border border-border/60 overflow-hidden">
+                <button
                   onClick={() => setSelectedCluster(undefined)}
+                  className={`px-3 py-1.5 text-xs font-semibold transition-colors ${
+                    selectedCluster === undefined
+                      ? "bg-muted text-foreground"
+                      : "text-muted-foreground hover:text-foreground hover:bg-muted/30"
+                  }`}
+                  data-testid="filter-all"
                 >
                   All
-                </Button>
-                {clustersData?.map(cluster => (
-                  <Button 
+                </button>
+                {clusters?.map((cluster) => (
+                  <button
                     key={cluster.code}
-                    variant={selectedCluster === cluster.code ? "secondary" : "ghost"} 
-                    size="sm" 
-                    className="h-7 text-xs px-3"
-                    onClick={() => setSelectedCluster(cluster.code)}
+                    onClick={() => setSelectedCluster(selectedCluster === cluster.code ? undefined : cluster.code)}
+                    className={`px-3 py-1.5 text-xs font-semibold flex items-center gap-1.5 border-l border-border/60 transition-colors ${
+                      selectedCluster === cluster.code
+                        ? "bg-muted text-foreground"
+                        : "text-muted-foreground hover:text-foreground hover:bg-muted/30"
+                    }`}
+                    data-testid={`filter-${cluster.code}`}
                   >
+                    <span
+                      className="w-1.5 h-1.5 rounded-full flex-shrink-0"
+                      style={{ backgroundColor: CLUSTER_COLORS[cluster.code] ?? "#888" }}
+                    />
                     {cluster.name}
-                  </Button>
+                  </button>
                 ))}
               </div>
+
+              {/* Search */}
               <div className="relative">
-                <Search className="absolute left-2.5 top-1/2 -translate-y-1/2 w-4 h-4 text-muted-foreground" />
-                <Input 
-                  placeholder="Search store..." 
+                <Search className="absolute left-2.5 top-1/2 -translate-y-1/2 w-3.5 h-3.5 text-muted-foreground" />
+                <Input
+                  placeholder="Search store..."
                   value={search}
                   onChange={(e) => setSearch(e.target.value)}
-                  className="h-9 w-[200px] pl-9 bg-card"
+                  className="h-8 w-[160px] pl-8 text-xs bg-card/50 border-border/60"
+                  data-testid="input-search-store"
                 />
               </div>
             </div>
           </div>
 
-          <div className="rounded-md border border-border/50 bg-card/30 overflow-hidden flex-1 flex flex-col">
-            <div className="overflow-auto flex-1">
+          {/* Table */}
+          <div className="rounded-lg border border-border/60 bg-card/20 overflow-hidden flex-1">
+            <div className="overflow-auto">
               <Table>
-                <TableHeader className="sticky top-0 bg-card z-10 shadow-sm">
+                <TableHeader className="bg-card/60">
                   <TableRow className="hover:bg-transparent border-border/50">
-                    <TableHead className="w-[80px] font-semibold text-xs uppercase cursor-pointer hover:text-foreground" onClick={() => handleSort("rank")}>
-                      <div className="flex items-center gap-1">Rank {sortField === "rank" && (sortOrder === "asc" ? <ArrowUp className="w-3 h-3"/> : <ArrowDown className="w-3 h-3"/>)}</div>
-                    </TableHead>
-                    <TableHead className="font-semibold text-xs uppercase cursor-pointer hover:text-foreground" onClick={() => handleSort("store")}>
-                      <div className="flex items-center gap-1">Store {sortField === "store" && (sortOrder === "asc" ? <ArrowUp className="w-3 h-3"/> : <ArrowDown className="w-3 h-3"/>)}</div>
-                    </TableHead>
-                    <TableHead className="font-semibold text-xs uppercase cursor-pointer hover:text-foreground" onClick={() => handleSort("completedOrders")}>
-                      <div className="flex items-center gap-1 justify-end">Orders {sortField === "completedOrders" && (sortOrder === "asc" ? <ArrowUp className="w-3 h-3"/> : <ArrowDown className="w-3 h-3"/>)}</div>
-                    </TableHead>
-                    <TableHead className="font-semibold text-xs uppercase cursor-pointer hover:text-foreground bg-muted/30" onClick={() => handleSort("avgInstoreTime")}>
-                      <div className="flex items-center gap-1 justify-end">Avg Instore (Min) {sortField === "avgInstoreTime" && (sortOrder === "asc" ? <ArrowUp className="w-3 h-3"/> : <ArrowDown className="w-3 h-3"/>)}</div>
-                    </TableHead>
-                    <TableHead className="font-semibold text-xs uppercase cursor-pointer hover:text-foreground" onClick={() => handleSort("avgU2o")}>
-                      <div className="flex items-center gap-1 justify-end">Avg U2O {sortField === "avgU2o" && (sortOrder === "asc" ? <ArrowUp className="w-3 h-3"/> : <ArrowDown className="w-3 h-3"/>)}</div>
-                    </TableHead>
-                    <TableHead className="font-semibold text-xs uppercase cursor-pointer hover:text-foreground" onClick={() => handleSort("ppi")}>
-                      <div className="flex items-center gap-1 justify-end">PPI (Sec/Item) {sortField === "ppi" && (sortOrder === "asc" ? <ArrowUp className="w-3 h-3"/> : <ArrowDown className="w-3 h-3"/>)}</div>
-                    </TableHead>
-                    <TableHead className="font-semibold text-xs uppercase cursor-pointer hover:text-foreground text-right" onClick={() => handleSort("pat")}>
-                      <div className="flex items-center gap-1 justify-end">PAT (Min) {sortField === "pat" && (sortOrder === "asc" ? <ArrowUp className="w-3 h-3"/> : <ArrowDown className="w-3 h-3"/>)}</div>
-                    </TableHead>
+                    <SortableHead field="rank" current={sortField} order={sortOrder} onSort={handleSort} className="w-[60px] text-center">
+                      Rank
+                    </SortableHead>
+                    <SortableHead field="date" current={sortField} order={sortOrder} onSort={handleSort}>
+                      Date
+                    </SortableHead>
+                    <SortableHead field="store" current={sortField} order={sortOrder} onSort={handleSort}>
+                      Store
+                    </SortableHead>
+                    <SortableHead field="completedOrders" current={sortField} order={sortOrder} onSort={handleSort} className="text-right">
+                      Completed Orders
+                    </SortableHead>
+                    <SortableHead field="avgInstoreTime" current={sortField} order={sortOrder} onSort={handleSort} className="text-right bg-muted/10">
+                      Avg Instore Time (Min)
+                    </SortableHead>
+                    <SortableHead field="avgU2o" current={sortField} order={sortOrder} onSort={handleSort} className="text-right">
+                      Avg U2O
+                    </SortableHead>
+                    <SortableHead field="ppi" current={sortField} order={sortOrder} onSort={handleSort} className="text-right">
+                      PPI (Sec/Item)
+                    </SortableHead>
+                    <SortableHead field="pat" current={sortField} order={sortOrder} onSort={handleSort} className="text-right">
+                      PAT (Min)
+                    </SortableHead>
                   </TableRow>
                 </TableHeader>
                 <TableBody className="font-mono text-sm">
-                  {isStoresLoading ? (
+                  {loadingStores ? (
                     Array.from({ length: 10 }).map((_, i) => (
                       <TableRow key={i}>
-                        {Array.from({ length: 7 }).map((_, j) => (
+                        {Array.from({ length: 8 }).map((_, j) => (
                           <TableCell key={j}><Skeleton className="h-4 w-full" /></TableCell>
                         ))}
                       </TableRow>
                     ))
                   ) : sortedStores.length === 0 ? (
                     <TableRow>
-                      <TableCell colSpan={7} className="text-center py-10 text-muted-foreground font-sans">
-                        No stores found matching criteria.
+                      <TableCell colSpan={8} className="text-center py-12 text-muted-foreground font-sans text-sm">
+                        No stores found.
                       </TableCell>
                     </TableRow>
-                  ) : (
-                    sortedStores.map((store) => (
-                      <TableRow key={store.store} className="hover:bg-muted/30 border-border/50">
-                        <TableCell className="text-muted-foreground">{store.rank}</TableCell>
+                  ) : sortedStores.map((store) => {
+                    const instoreClass = getInstoreClass(store.avgInstoreTime);
+                    return (
+                      <TableRow key={store.store} className="hover:bg-muted/10 border-border/30" data-testid={`row-store-${store.store}`}>
+                        <TableCell className="text-center">
+                          <span className="inline-flex items-center justify-center w-7 h-7 rounded bg-muted/50 text-muted-foreground text-xs font-bold">
+                            {store.rank}
+                          </span>
+                        </TableCell>
+                        <TableCell className="text-muted-foreground text-xs">{store.date}</TableCell>
                         <TableCell>
-                          <div className="flex items-center gap-2">
-                            <span className="font-bold text-foreground">{store.store}</span>
-                            <span className="text-[10px] bg-muted px-1.5 py-0.5 rounded text-muted-foreground">{store.clusterCode}</span>
-                          </div>
+                          <span className="font-bold text-foreground tracking-wide">{store.store}</span>
                         </TableCell>
-                        <TableCell className="text-right">{store.completedOrders.toLocaleString()}</TableCell>
-                        <TableCell className="text-right bg-muted/10 font-bold">
-                          <Badge variant="outline" className={`px-2 py-0 h-6 text-xs ${getInstoreTimeColor(store.avgInstoreTime)}`}>
-                            {store.avgInstoreTime.toFixed(1)}
-                          </Badge>
+                        <TableCell className="text-right text-cyan-400 font-bold">{store.completedOrders.toLocaleString()}</TableCell>
+                        <TableCell className="text-right bg-muted/5">
+                          <span className={`inline-block px-2 py-0.5 rounded text-xs font-bold border ${instoreClass.bg}`}>
+                            {store.avgInstoreTime.toFixed(2)}
+                          </span>
                         </TableCell>
-                        <TableCell className={`text-right font-semibold ${getU2oColor(store.avgU2o)}`}>{store.avgU2o.toFixed(1)}</TableCell>
+                        <TableCell className={`text-right font-semibold ${getU2oClass(store.avgU2o)}`}>
+                          {store.avgU2o.toFixed(2)}
+                        </TableCell>
                         <TableCell className="text-right">
-                           <Badge variant="outline" className={`px-2 py-0 h-6 text-xs ${getPpiColor(store.ppi)}`}>
-                            {store.ppi}
-                          </Badge>
+                          <span className={`inline-block px-2 py-0.5 rounded text-xs font-bold border ${getPpiClass(store.ppi)}`}>
+                            {store.ppi.toFixed(2)}
+                          </span>
                         </TableCell>
-                        <TableCell className="text-right text-muted-foreground">{store.pat}</TableCell>
+                        <TableCell className="text-right">
+                          <span className="inline-block px-2 py-0.5 rounded text-xs font-bold border bg-emerald-500/10 text-emerald-400 border-emerald-500/30">
+                            {store.pat.toFixed(2)}
+                          </span>
+                        </TableCell>
                       </TableRow>
-                    ))
-                  )}
+                    );
+                  })}
                 </TableBody>
               </Table>
             </div>
@@ -356,5 +422,39 @@ export default function Dashboard() {
         </section>
       </main>
     </div>
+  );
+}
+
+function SummaryCard({ icon, label, children }: { icon: React.ReactNode; label: string; children: React.ReactNode }) {
+  return (
+    <div className="border border-border/60 rounded-lg p-4 bg-card/40 flex items-start gap-3">
+      <div className="mt-0.5 flex-shrink-0">{icon}</div>
+      <div>
+        <div className="text-[10px] font-bold tracking-widest uppercase text-muted-foreground mb-1">{label}</div>
+        <div className="flex items-baseline gap-0.5">{children}</div>
+      </div>
+    </div>
+  );
+}
+
+function SortableHead({
+  field, current, order, onSort, children, className = "",
+}: {
+  field: SortField;
+  current: SortField;
+  order: SortOrder;
+  onSort: (f: SortField) => void;
+  children: React.ReactNode;
+  className?: string;
+}) {
+  const active = current === field;
+  return (
+    <TableHead
+      className={`text-[11px] font-bold uppercase tracking-wide cursor-pointer hover:text-foreground select-none whitespace-nowrap ${active ? "text-foreground" : "text-muted-foreground"} ${className}`}
+      onClick={() => onSort(field)}
+    >
+      {children}
+      {active && (order === "asc" ? <ArrowUp className="w-3 h-3 ml-1 inline" /> : <ArrowDown className="w-3 h-3 ml-1 inline" />)}
+    </TableHead>
   );
 }

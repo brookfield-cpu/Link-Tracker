@@ -3,13 +3,16 @@ info:
   # Do not change the title, if the title changes, the import paths will be broken
   title: Api
   version: 0.1.0
-  description: API specification
+  description: Amazon LSN Warehouse Ops Dashboard API
 servers:
   - url: /api
     description: Base API path
 tags:
   - name: health
     description: Health operations
+  - name: dashboard
+    description: Dashboard data endpoints
+
 paths:
   /healthz:
     get:
@@ -24,6 +27,66 @@ paths:
             application/json:
               schema:
                 $ref: "#/components/schemas/HealthStatus"
+
+  /dashboard/summary:
+    get:
+      operationId: getDashboardSummary
+      tags: [dashboard]
+      summary: Network summary stats
+      description: Returns top-level network summary metrics
+      responses:
+        "200":
+          description: Network summary
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/NetworkSummary"
+
+  /dashboard/clusters:
+    get:
+      operationId: getClusters
+      tags: [dashboard]
+      summary: Cluster spotlight data
+      description: Returns aggregate metrics for each cluster
+      responses:
+        "200":
+          description: List of clusters
+          content:
+            application/json:
+              schema:
+                type: array
+                items:
+                  $ref: "#/components/schemas/ClusterSummary"
+
+  /dashboard/stores:
+    get:
+      operationId: getStores
+      tags: [dashboard]
+      summary: All stores performance data
+      description: Returns per-store performance metrics, optionally filtered by cluster
+      parameters:
+        - name: cluster
+          in: query
+          required: false
+          schema:
+            type: string
+          description: Filter by cluster code (e.g. MUM, DEL, BLR, HEM, KUS)
+        - name: search
+          in: query
+          required: false
+          schema:
+            type: string
+          description: Search by store code
+      responses:
+        "200":
+          description: List of store performance records
+          content:
+            application/json:
+              schema:
+                type: array
+                items:
+                  $ref: "#/components/schemas/StorePerformance"
+
 components:
   schemas:
     HealthStatus:
@@ -34,3 +97,94 @@ components:
       required:
         - status
 
+    NetworkSummary:
+      type: object
+      properties:
+        date:
+          type: string
+        activeStores:
+          type: integer
+        totalOrders:
+          type: integer
+        avgInstoreTime:
+          type: number
+        bestInstoreStore:
+          type: string
+        bestInstoreTime:
+          type: number
+        lastUpdated:
+          type: string
+      required:
+        - date
+        - activeStores
+        - totalOrders
+        - avgInstoreTime
+        - bestInstoreStore
+        - bestInstoreTime
+        - lastUpdated
+
+    ClusterSummary:
+      type: object
+      properties:
+        name:
+          type: string
+        code:
+          type: string
+        storeCount:
+          type: integer
+        storeCodes:
+          type: array
+          items:
+            type: string
+        totalOrders:
+          type: integer
+        avgU2o:
+          type: number
+        avgInstoreTime:
+          type: string
+        avgPpi:
+          type: number
+      required:
+        - name
+        - code
+        - storeCount
+        - storeCodes
+        - totalOrders
+        - avgU2o
+        - avgInstoreTime
+        - avgPpi
+
+    StorePerformance:
+      type: object
+      properties:
+        rank:
+          type: integer
+        date:
+          type: string
+        store:
+          type: string
+        clusterCode:
+          type: string
+        clusterName:
+          type: string
+        completedOrders:
+          type: integer
+        avgInstoreTime:
+          type: number
+        avgU2o:
+          type: number
+        ppi:
+          type: number
+        pat:
+          type: number
+      required:
+        - rank
+        - date
+        - store
+        - clusterCode
+        - clusterName
+        - completedOrders
+        - avgInstoreTime
+        - avgU2o
+        - ppi
+        - pat

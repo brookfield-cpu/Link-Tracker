@@ -1,0 +1,31 @@
+kind = "web"
+previewPath = "/"
+title = "Warehouse Ops Dashboard"
+version = "1.0.0"
+id = "artifacts/warehouse-dashboard"
+router = "path"
+
+[[integratedSkills]]
+name = "react-vite"
+version = "1.0.0"
+
+[[services]]
+name = "web"
+paths = [ "/" ]
+localPort = 21229
+
+[services.development]
+run = "pnpm --filter @workspace/warehouse-dashboard run dev"
+
+[services.production]
+build = [ "pnpm", "--filter", "@workspace/warehouse-dashboard", "run", "build" ]
+publicDir = "artifacts/warehouse-dashboard/dist/public"
+serve = "static"
+
+[[services.production.rewrites]]
+from = "/*"
+to = "/index.html"
+
+[services.env]
+PORT = "21229"
+BASE_PATH = "/"

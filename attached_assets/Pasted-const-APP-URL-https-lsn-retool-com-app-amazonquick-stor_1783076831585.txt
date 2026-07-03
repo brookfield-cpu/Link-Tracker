@@ -1,0 +1,383 @@
+const APP_URL = "https://lsn.retool.com/app/amazonquick-store-portal";
+const QUERY_URL = "https://lsn.retool.com/api/pages/uuids/644f7cc8-a1c9-11ef-8d91-fbdebd641690/query?queryName=get_order_details";
+const SHEET_NAME = "Live In-store";
+
+const RETOOL_EMAIL = "ls-bto-dashboard@amazon.com";
+const RETOOL_PASSWORD = "lsbto@Amazon";
+
+const STORE_IDS = [
+  2734, 4099, 2736, 4101, 3494, 3491, 3495, 3712, 3812, 3813, 
+  3822, 4042, 4003, 4054, 4123, 4135, 3992, 3997, 3826, 4140, 
+  4146, 4176, 4092, 4093, 3838, 4049, 4035, 4078, 4215, 4204, 
+  4033, 4081, 4224
+];
+
+function updateTodayRetoolOrderDetails() {
+  const auth = loginRetoolAndGetAccess();
+  const allRows = [];
+
+  const today = new Date();
+  const dateStr = Utilities.formatDate(today, "Asia/Kolkata", "yyyy-MM-dd");
+  Logger.log("Cleaned API Date String target (IST): " + dateStr);
+
+  const batchSize = 5;
+  for (let i = 0; i < STORE_IDS.length; i += batchSize) {
+    const storeBatch = STORE_IDS.slice(i, i + batchSize);
+    Logger.log(`Processing store batch ${Math.floor(i/batchSize) + 1}... IDs: ${storeBatch.join(", ")}`);
+
+    const payload = {
+      userParams: {
+        queryParams: {
+          0: 582576,
+          1: 22411,
+          2: dateStr,
+          3: dateStr,
+          4: false,
+          5: storeBatch,
+          6: true,
+          7: "",
+          length: 8
+        },
+        databaseNameOverrideParams: { length: 0 },
+        databaseHostOverrideParams: { length: 0 },
+        databaseUsernameOverrideParams: { length: 0 },
+        databasePasswordOverrideParams: { length: 0 }
+      },
+      queryType: "SqlQueryUnified",
+      environment: "production",
+      showLatest: false,
+      isEditorMode: false,
+      frontendVersion: "1",
+      releaseVersion: null,
+      includeQueryExecutionMetadata: true,
+      streamResponse: false,
+      isEmbedded: false
+    };
+
+    const response = UrlFetchApp.fetch(QUERY_URL, {
+      method: "post",
+      contentType: "application/json",
+      payload: JSON.stringify(payload),
+      muteHttpExceptions: true,
+      headers: {
+        accept: "*/*",
+        origin: "https://lsn.retool.com",
+        referer: APP_URL,
+        cookie: auth.cookie,
+        "x-xsrf-token": auth.xsrfToken,
+        authorization: "Bearer " + auth.accessToken,
+        timestamp: String(Date.now()),
+        "x-retool-client-version": "3.391.0-8ce84d7 (Build 337755)",
+        "user-agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/148.0.0.0 Safari/537.36"
+      }
+    });
+
+    const code = response.getResponseCode();
+    const text = response.getContentText();
+
+    if (code === 200) {
+      try {
+        const json = JSON.parse(text);
+        const rows = extractRows(json);
+
+        if (i === 0 && rows && rows.length > 0) {
+          Logger.log(">>> AVAILABLE FIELD NAMES IN ROW: " + Object.keys(rows[0]).join(", "));
+        }
+
+        if (rows && rows.length > 0) {
+          rows.forEach(r => {
+            r.report_date = dateStr;
+            allRows.push(r);
+          });
+        }
+      } catch(e) {
+        Logger.log("Error parsing response rows for batch: " + e.toString());
+      }
+    } else {
+      Logger.log(`Batch failed with Status Code ${code}. Error message response: ${text.substring(0, 300)}`);
+    }
+
+    Utilities.sleep(300);
+  }
+
+  Logger.log(`Total cumulative records collected from all batches: ${allRows.length}`);
+  writeStoreWiseSummary(allRows);
+}
+
+function loginRetoolAndGetAccess() {
+  const loginResponse = UrlFetchApp.fetch("https://lsn.retool.com/api/login", {
+    method: "post",
+    contentType: "application/json",
+    payload: JSON.stringify({ email: RETOOL_EMAIL, password: RETOOL_PASSWORD }),
+    muteHttpExceptions: true,
+    headers: { accept: "*/*", origin: "https://lsn.retool.com", referer: APP_URL, "user-agent": "Mozilla/5.0" }
+  });
+
+  const loginJson = JSON.parse(loginResponse.getContentText());
+  if (!loginJson.authUrl || !loginJson.authorizationToken) {
+    throw new Error("Retool access token authorization failed.");
+  }
+
+  const authResponse = UrlFetchApp.fetch(loginJson.authUrl, {
+    method: "post",
+    contentType: "application/json",
+    payload: JSON.stringify({ authorizationToken: loginJson.authorizationToken }),
+    muteHttpExceptions: true,
+    followRedirects: false,
+    headers: { accept: "*/*", origin: "https://lsn.retool.com", referer: APP_URL, "user-agent": "Mozilla/5.0" }
+  });
+
+  const setCookie = authResponse.getAllHeaders()["Set-Cookie"] || authResponse.getAllHeaders()["set-cookie"];
+  if (!setCookie) throw new Error("No authorization cookies received.");
+
+  const cookie = buildCookieString(setCookie);
+  const accessToken = getCookieValue(cookie, "accessToken");
+  const xsrfToken = getCookieValue(cookie, "xsrfToken");
+
+  return { cookie, accessToken, xsrfToken };
+}
+
+function buildCookieString(setCookie) {
+  if (Array.isArray(setCookie)) return setCookie.map(c => c.split(";")[0]).join("; ");
+  return String(setCookie).split(/,(?=\s*[^;]+=)/).map(c => c.split(";")[0].trim()).join("; ");
+}
+
+function getCookieValue(cookie, name) {
+  const match = cookie.match(new RegExp(name + "=([^;]+)"));
+  return match ? match[1] : "";
+}
+
+function extractRows(json) {
+  if (!json) return [];
+  if (Array.isArray(json.data)) return json.data;
+  if (json.data && Array.isArray(json.data.result)) return json.data.result;
+  if (Array.isArray(json.queryResult?.data)) return json.queryResult.data;
+  if (Array.isArray(json.result?.data)) return json.result.data;
+  if (Array.isArray(json.data?.data)) return json.data.data;
+  if (Array.isArray(json.queryResult?.data?.rows)) return json.queryResult.data.rows;
+
+  if (json.__retoolWrappedQuery__ === true && json.queryData) {
+    const queryData = json.queryData;
+    const headers = Object.keys(queryData);
+    if (headers.length === 0) return [];
+    const rowCount = queryData[headers[0]].length;
+    const rows = [];
+    for (let i = 0; i < rowCount; i++) {
+      const row = {};
+      headers.forEach(h => { row[h] = queryData[h][i]; });
+      rows.push(row);
+    }
+    return rows;
+  }
+  return [];
+}
+
+function writeStoreWiseSummary(rows) {
+  const ss = SpreadsheetApp.getActiveSpreadsheet();
+  let sheet = ss.getSheetByName(SHEET_NAME);
+  if (!sheet) sheet = ss.insertSheet(SHEET_NAME);
+
+  const lastRow = Math.max(sheet.getLastRow(), 1);
+  // ── Extended to 8 columns ──
+  const targetColumnRange = sheet.getRange(1, 1, lastRow, 8);
+  targetColumnRange.clearContent();
+  targetColumnRange.clearFormat();
+
+  if (!rows || !Array.isArray(rows) || rows.length === 0) {
+    sheet.getRange(1, 1).setValue("No data found matching criteria.");
+    return;
+  }
+
+  const summary = {};
+
+  rows.forEach(row => {
+    if (!row) return;
+
+    const store    = getValue(row, ["store_name", "storeName", "Store", "warehouse_name"]) || "UNKNOWN";
+    const dateKey  = row.report_date || "UNKNOWN";
+    const orderId  = getValue(row, ["lsn_order_id", "amazon_order_id", "order_id", "orderId", "id"]) || "";
+
+    const createdAtRaw  = getValue(row, ["created_time", "created_at", "createdAt", "order_created_at"]);
+    const packagedAtRaw = getValue(row, ["staged_time", "staged_at", "stagedAt", "packaged_time", "packaged_at", "packed_at"]);
+    const acceptedAtRaw = getValue(row, [
+      "accepted_time", "accepted_at", "acceptedAt",
+      "picking_started_at", "pick_started_at", "picker_accepted_at",
+      "assignment_time", "assigned_at", "assignedAt"
+    ]);
+
+    const itemCount = Number(getValue(row, [
+      "item_count", "itemCount", "items_count", "total_items",
+      "quantity", "total_quantity", "units", "u2o"
+    ]) || 0);
+
+    const total = Number(getValue(row, ["total", "total_amount", "amount"]) || 0);
+
+    const createdAt  = parseAnyDate(createdAtRaw);
+    const packagedAt = parseAnyDate(packagedAtRaw);
+    const acceptedAt = parseAnyDate(acceptedAtRaw);
+
+    // Instore time: created → staged (minutes)
+    let instoreMinutes = null;
+    if (createdAt && packagedAt) {
+      const diffMs = packagedAt.getTime() - createdAt.getTime();
+      instoreMinutes = diffMs / 1000 / 60;
+    }
+
+    // Packing time: accepted → staged (seconds)
+    let packingSeconds = null;
+    if (acceptedAt && packagedAt) {
+      const diffMs = packagedAt.getTime() - acceptedAt.getTime();
+      packingSeconds = diffMs / 1000;
+      if (packingSeconds < 0) packingSeconds = null;
+    }
+
+    // PAT: created → accepted (minutes)
+    let patMinutes = null;
+    if (createdAt && acceptedAt) {
+      const diffMs = acceptedAt.getTime() - createdAt.getTime();
+      patMinutes = diffMs / 1000 / 60;
+      if (patMinutes < 0) patMinutes = null;
+    }
+
+    const compositeKey = `${dateKey}_${store}`;
+
+    if (!summary[compositeKey]) {
+      summary[compositeKey] = {
+        date: dateKey,
+        storeName: store,
+        orderIds: {},
+        orderCount: 0,
+        instoreTotal: 0,
+        instoreCount: 0,
+        packingTotal: 0,
+        packingCount: 0,
+        patTotal: 0,       // ← PAT accumulator
+        patCount: 0,       // ← PAT count
+        totalAmount: 0,
+        totalCount: 0
+      };
+    }
+
+    const group = summary[compositeKey];
+
+    if (orderId) {
+      group.orderIds[orderId] = true;
+    } else {
+      group.orderCount += 1;
+    }
+
+    if (instoreMinutes !== null && !isNaN(instoreMinutes) && instoreMinutes >= 0) {
+      group.instoreTotal += instoreMinutes;
+      group.instoreCount += 1;
+    }
+
+    if (packingSeconds !== null && !isNaN(packingSeconds)) {
+      group.packingTotal += packingSeconds;
+      group.packingCount += 1;
+    }
+
+    // Accumulate PAT
+    if (patMinutes !== null && !isNaN(patMinutes)) {
+      group.patTotal += patMinutes;
+      group.patCount += 1;
+    }
+
+    if (total > 0) {
+      group.totalAmount += total;
+      group.totalCount += 1;
+    }
+  });
+
+  // Columns: Date | Store | Completed Orders | Avg Instore Time | Avg U2O | Avg Packing Time | PPI | PAT
+  const output = [["Date", "Store Name", "Completed Orders", "Avg Instore Time (min)", "Avg U2O", "Avg Packing Time (sec)", "PPI (sec/item)", "PAT (min)"]];
+
+  Object.keys(summary).forEach(key => {
+    const s = summary[key];
+
+    const completedOrders = Object.keys(s.orderIds).length > 0 ? Object.keys(s.orderIds).length : s.orderCount;
+    const avgInstore      = s.instoreCount > 0  ? s.instoreTotal / s.instoreCount : 0;
+    const avgU2O          = s.totalCount > 0    ? s.totalAmount  / s.totalCount   : 0;
+    const avgPackingTime  = s.packingCount > 0  ? s.packingTotal / s.packingCount : 0;
+    const avgPAT          = s.patCount > 0      ? s.patTotal     / s.patCount     : 0;  // ← PAT
+
+    // PPI = Avg Packing Time (sec) / Avg U2O
+    const ppi = avgU2O > 0 ? avgPackingTime / avgU2O : 0;
+
+    output.push([
+      String(s.date),
+      String(s.storeName),
+      Number(completedOrders),
+      Number(Number(avgInstore).toFixed(2)),
+      Number(Number(avgU2O).toFixed(2)),
+      Number(Number(avgPackingTime).toFixed(2)),
+      Number(Number(ppi).toFixed(2)),
+      Number(Number(avgPAT).toFixed(2))          // ← PAT
+    ]);
+  });
+
+  output.splice(1, output.length - 1, ...output.slice(1).sort((a, b) => b[0].localeCompare(a[0]) || b[2] - a[2]));
+
+  const outputRange = sheet.getRange(1, 1, output.length, 8);
+  outputRange.setValues(output);
+
+  outputRange.setNumberFormat("@");
+  sheet.getRange(1, 3, output.length, 1).setNumberFormat("0");      // Completed Orders
+  sheet.getRange(1, 4, output.length, 1).setNumberFormat("0.00");   // Avg Instore Time
+  sheet.getRange(1, 5, output.length, 1).setNumberFormat("0.00");   // Avg U2O
+  sheet.getRange(1, 6, output.length, 1).setNumberFormat("0.00");   // Avg Packing Time
+  sheet.getRange(1, 7, output.length, 1).setNumberFormat("0.00");   // PPI
+  sheet.getRange(1, 8, output.length, 1).setNumberFormat("0.00");   // PAT
+
+  sheet.getRange(1, 1, 1, 8).setFontWeight("bold");
+  sheet.autoResizeColumns(1, 8);
+}
+
+function getValue(row, keys) {
+  var normalizedRow = {};
+  for (var k in row) {
+    if (row.hasOwnProperty(k)) {
+      var normKey = k.toLowerCase().replace(/[\s_\-]/g, "");
+      normalizedRow[normKey] = row[k];
+    }
+  }
+  for (var i = 0; i < keys.length; i++) {
+    var normSearchKey = keys[i].toLowerCase().replace(/[\s_\-]/g, "");
+    if (normalizedRow[normSearchKey] !== undefined && normalizedRow[normSearchKey] !== null && normalizedRow[normSearchKey] !== "") {
+      return normalizedRow[normSearchKey];
+    }
+  }
+  return "";
+}
+
+function parseAnyDate(value) {
+  if (!value) return null;
+  if (value instanceof Date && !isNaN(value.getTime())) return value;
+
+  if (typeof value === "number" || (!isNaN(value) && !String(value).includes("-") && !String(value).includes("/"))) {
+    let num = Number(value);
+    if (num < 10000000000) num = num * 1000;
+    return new Date(num);
+  }
+
+  let text = String(value).trim();
+
+  if (text.includes("T") || text.includes("Z")) {
+    if (text.endsWith("Z")) text = text.substring(0, text.length - 1);
+    if (!text.includes("+")) text = text + "+05:30";
+    let isoDate = new Date(text);
+    if (!isNaN(isoDate.getTime())) return isoDate;
+  }
+
+  let slashMatch = text.match(/^(\d{1,2})\/(\d{1,2})\/(\d{4})\s+(\d{1,2}):(\d{1,2}):(\d{1,2})/);
+  if (slashMatch) {
+    return new Date(`${slashMatch[3]}-${slashMatch[2].padStart(2,'0')}-${slashMatch[1].padStart(2,'0')}T${slashMatch[4].padStart(2,'0')}:${slashMatch[5].padStart(2,'0')}:${slashMatch[6].padStart(2,'0')}.000+05:30`);
+  }
+
+  let dashMatch = text.match(/^(\d{4})-(\d{2})-(\d{2})\s+(\d{2}):(\d{2}):(\d{2})/);
+  if (dashMatch) {
+    return new Date(`${dashMatch[1]}-${dashMatch[2]}-${dashMatch[3]}T${dashMatch[4]}:${dashMatch[5]}:${dashMatch[6]}.000+05:30`);
+  }
+
+  let fallbackDate = new Date(text);
+  return !isNaN(fallbackDate.getTime()) ? fallbackDate : null;
+}

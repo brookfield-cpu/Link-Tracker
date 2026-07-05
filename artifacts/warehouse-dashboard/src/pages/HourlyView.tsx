@@ -241,7 +241,7 @@ export default function HourlyView() {
                             } else {
                               const { bg, color } = relColor(val as number, ranges[metric.key][0], ranges[metric.key][1]);
                               style = { background: bg, color, borderRadius: 6, textAlign:"center", fontWeight:700, padding:"3px 8px", display:"inline-block", minWidth:48 };
-                              display = (val as number).toFixed(2);
+                              display = String(Math.round(val as number));
                             }
 
                             return (

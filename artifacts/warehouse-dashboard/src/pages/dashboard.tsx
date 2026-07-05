@@ -96,15 +96,23 @@ export default function Dashboard() {
   const [sortCol, setSortCol] = useState<SortCol>(4);
   const [sortAsc, setSortAsc] = useState(true);
 
-  // API hooks
+  // API hooks — poll every 5 s when empty (cold-start Retool fetch), 60 s when data is loaded
+  const [hasData, setHasData] = useState(false);
+  const pollInterval = hasData ? 60_000 : 5_000;
+
   const { data: summary, isError: errSummary, refetch: refetchSummary } =
-    useGetDashboardSummary({ query: { enabled: true, queryKey: getGetDashboardSummaryQueryKey() } });
+    useGetDashboardSummary({ query: { enabled: true, queryKey: getGetDashboardSummaryQueryKey(), refetchInterval: pollInterval } });
 
   const { data: clusters, refetch: refetchClusters } =
-    useGetClusters({ query: { enabled: true, queryKey: getGetClustersQueryKey() } });
+    useGetClusters({ query: { enabled: true, queryKey: getGetClustersQueryKey(), refetchInterval: pollInterval } });
 
   const { data: rawStores, isError: errStores, isLoading: loadingStores, refetch: refetchStores } =
-    useGetStores({}, { query: { enabled: true, queryKey: getGetStoresQueryKey({}) } });
+    useGetStores({}, { query: { enabled: true, queryKey: getGetStoresQueryKey({}), refetchInterval: pollInterval } });
+
+  // Switch to slow polling once we have real data
+  useEffect(() => {
+    if ((summary?.activeStores ?? 0) > 0) setHasData(true);
+  }, [summary?.activeStores]);
 
   const hasError = errSummary || errStores;
 
@@ -226,8 +234,13 @@ export default function Dashboard() {
 
   const thCols = ["Rank","Date","Store","Completed Orders","Avg Instore Time (min)","Avg U2O","PPI (sec/item)","PAT (min)"] as const;
 
-  const statusState = hasError ? "error" : loadingStores ? "loading" : "idle";
-  const statusText  = hasError ? "Error — check logs" : loadingStores ? "Fetching…" : summary ? "Data loaded" : "Loading…";
+  const isWarmingUp = !hasError && !loadingStores && (summary?.activeStores ?? 0) === 0;
+  const statusState = hasError ? "error" : (loadingStores || isWarmingUp) ? "loading" : "idle";
+  const statusText  = hasError ? "Error — check logs"
+    : loadingStores ? "Fetching…"
+    : isWarmingUp ? "Connecting…"
+    : summary ? "Data loaded"
+    : "Loading…";
 
   return (
     <div className="lsn-root">

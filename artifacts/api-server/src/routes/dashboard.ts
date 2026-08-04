@@ -16,8 +16,8 @@ const STORE_IDS = [
 ];
 
 // ── Cluster / area definitions ─────────────────────────────────────────────
-const HEM_STORES = new Set(["TBF3", "TBF5", "TBQ7"]);
-const KUS_STORES = new Set(["TBF9", "TBH4", "TBS4", "TBK7", "TBQ6"]);
+const HEM_STORES = new Set(["TBF3", "TBF5", "TBQ7", "TBQ6", "TBH4"]);
+const KUS_STORES = new Set(["TBF9", "TBK7", "TBS4"]);
 
 function getCluster(storeName: string): { code: string; name: string } {
   const s = storeName.toUpperCase().trim();
@@ -409,8 +409,8 @@ router.get("/dashboard/summary", (_req, res) => {
 router.get("/dashboard/clusters", (_req, res) => {
   const stores = todayStores();
   const clusterDefs = [
-    { name: "Hemanth's Cluster", code: "HEM", storeCodes: ["TBF3", "TBF5", "TBQ7"] },
-    { name: "Kushal's Cluster",  code: "KUS", storeCodes: ["TBF9", "TBH4", "TBS4", "TBK7", "TBQ6"] },
+    { name: "Hemanth's Cluster", code: "HEM", storeCodes: ["TBF3", "TBF5", "TBQ7", "TBQ6", "TBH4"] },
+    { name: "Kushal's Cluster",  code: "KUS", storeCodes: ["TBF9", "TBK7", "TBS4"] },
     { name: "Mumbai",   code: "MUM", storeCodes: [] as string[] },
     { name: "Delhi",    code: "DEL", storeCodes: [] as string[] },
     { name: "Bangalore",code: "BLR", storeCodes: [] as string[] },

@@ -25,8 +25,8 @@ type StoreRow = {
 type SortCol = 0 | 1 | 2 | 3 | 4 | 5 | 6 | 7;
 
 const CLUSTERS: Record<string, { label: string; stores: string[]; activeClass: string }> = {
-  hemanth: { label: "Hemanth's Cluster", activeClass: "active-green-h", stores: ["tbf3","tbf5","tbq7"] },
-  kushal:  { label: "Kushal's Cluster",  activeClass: "active-blue",    stores: ["tbf9","tbh4","tbs4","tbk7","tbq6"] },
+  hemanth: { label: "Hemanth's Cluster", activeClass: "active-green-h", stores: ["tbf3","tbf5","tbq7","tbq6","tbh4"] },
+  kushal:  { label: "Kushal's Cluster",  activeClass: "active-blue",    stores: ["tbf9","tbk7","tbs4"] },
   mum:     { label: "Mumbai",            activeClass: "active-purple",   stores: ["tmb4","tmf2","tmf4","tma6","tmf7","tmg8","tmg3","tme8","tma4"] },
   del:     { label: "Delhi",             activeClass: "active-cyan",     stores: ["tdb2","tdb9","tsf8","tdc2","tse3","tdi1","tdc9","tsa9"] },
   blr:     { label: "Bangalore",         activeClass: "active-emerald",  stores: ["tbj9","tbf5","tbs4","tbq6","tbf3","tbm4","tbk7","tbq7","tbh4","tbk2","tbi7","tbf8","tbf9","tbh3"] },
@@ -311,7 +311,7 @@ export default function Dashboard() {
             >
               <div className="lsn-cluster-card-header">
                 <span className="lsn-cluster-card-name">Hemanth's Cluster</span>
-                <span className="lsn-cluster-card-stores">TBF3 · TBF5 · TBQ7</span>
+                <span className="lsn-cluster-card-stores">TBF3 · TBF5 · TBQ7 · TBQ6 · TBH4</span>
               </div>
               <div className="lsn-cluster-metrics">
                 <div className="lsn-cluster-metric"><div className="lsn-cluster-metric-label">Orders</div><div className="lsn-cluster-metric-value">{clusterMetrics.hemanth?.orders > 0 ? clusterMetrics.hemanth.orders.toLocaleString() : "—"}</div></div>
@@ -329,7 +329,7 @@ export default function Dashboard() {
             >
               <div className="lsn-cluster-card-header">
                 <span className="lsn-cluster-card-name">Kushal's Cluster</span>
-                <span className="lsn-cluster-card-stores">TBF9 · TBH4 · TBS4 · TBK7 · TBQ6</span>
+                <span className="lsn-cluster-card-stores">TBF9 · TBK7 · TBS4</span>
               </div>
               <div className="lsn-cluster-metrics">
                 <div className="lsn-cluster-metric"><div className="lsn-cluster-metric-label">Orders</div><div className="lsn-cluster-metric-value">{clusterMetrics.kushal?.orders > 0 ? clusterMetrics.kushal.orders.toLocaleString() : "—"}</div></div>

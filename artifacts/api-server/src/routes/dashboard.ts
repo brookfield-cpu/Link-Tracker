@@ -186,7 +186,7 @@ async function fetchRetoolRawRows(
   dateFrom: string,
   dateTo: string
 ): Promise<Record<string, unknown>[]> {
-  const auth = await loginRetool();
+  let auth = await loginRetool();
   const allRawRows: Record<string, unknown>[] = [];
   const batchSize = 5;
 
@@ -210,20 +210,39 @@ async function fetchRetoolRawRows(
       streamResponse: false,
       isEmbedded: false,
     };
+
+    const makeHeaders = (a: typeof auth) => ({
+      "content-type": "application/json", accept: "*/*",
+      origin: "https://lsn.retool.com", referer: APP_URL,
+      cookie: a.cookie, "x-xsrf-token": a.xsrfToken,
+      authorization: `Bearer ${a.accessToken}`,
+      timestamp: String(Date.now()),
+      "x-retool-client-version": "3.391.0-8ce84d7 (Build 337755)",
+      "user-agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36",
+    });
+
     try {
-      const res = await fetch(QUERY_URL, {
+      let res = await fetch(QUERY_URL, {
         method: "POST",
-        headers: {
-          "content-type": "application/json", accept: "*/*",
-          origin: "https://lsn.retool.com", referer: APP_URL,
-          cookie: auth.cookie, "x-xsrf-token": auth.xsrfToken,
-          authorization: `Bearer ${auth.accessToken}`,
-          timestamp: String(Date.now()),
-          "x-retool-client-version": "3.391.0-8ce84d7 (Build 337755)",
-          "user-agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36",
-        },
+        headers: makeHeaders(auth),
         body: JSON.stringify(payload),
       });
+
+      // ── 401 auto-recovery: re-login once and retry the batch ──────────
+      if (res.status === 401) {
+        logger.warn({ batch: i }, "Retool 401 — re-authenticating and retrying batch");
+        try {
+          auth = await loginRetool();
+          res = await fetch(QUERY_URL, {
+            method: "POST",
+            headers: makeHeaders(auth),
+            body: JSON.stringify(payload),
+          });
+        } catch (reAuthErr) {
+          logger.warn({ err: reAuthErr, batch: i }, "Re-auth failed");
+        }
+      }
+
       if (res.ok) {
         const json = await res.json();
         const rows = extractRows(json);

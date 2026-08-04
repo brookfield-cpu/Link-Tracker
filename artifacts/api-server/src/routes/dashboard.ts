@@ -1,5 +1,7 @@
 import { Router } from "express";
 import { logger } from "../lib/logger";
+import { db, storeDailyMetricsTable } from "@workspace/db";
+import { eq, and, gte, lte, sql } from "drizzle-orm";
 
 const router = Router();
 
@@ -322,10 +324,104 @@ function processRawRows(retoolRows: Record<string, unknown>[], dateStr: string):
   return { rawRows, storeRows };
 }
 
+// ── DB persistence helpers ─────────────────────────────────────────────────
+
+/** Save a full day's store rows to the DB (upsert by date+store). */
+async function saveDayToDB(dateStr: string, stores: StoreRow[]): Promise<void> {
+  if (stores.length === 0) return;
+  try {
+    await db.insert(storeDailyMetricsTable).values(
+      stores.map(s => ({
+        date:            dateStr,
+        store:           s.store,
+        clusterCode:     s.clusterCode,
+        clusterName:     s.clusterName,
+        completedOrders: s.completedOrders,
+        avgInstoreTime:  s.avgInstoreTime,
+        avgU2o:          s.avgU2o,
+        avgPackingTime:  s.avgPackingTime,
+        ppi:             s.ppi,
+        pat:             s.pat,
+        fetchedAt:       new Date(),
+      }))
+    ).onConflictDoUpdate({
+      target: [storeDailyMetricsTable.date, storeDailyMetricsTable.store],
+      set: {
+        completedOrders: sql`excluded.completed_orders`,
+        avgInstoreTime:  sql`excluded.avg_instore_time`,
+        avgU2o:          sql`excluded.avg_u2o`,
+        avgPackingTime:  sql`excluded.avg_packing_time`,
+        ppi:             sql`excluded.ppi`,
+        pat:             sql`excluded.pat`,
+        fetchedAt:       sql`now()`,
+      },
+    });
+    logger.info({ date: dateStr, storeCount: stores.length }, "Day saved to DB");
+  } catch (err) {
+    logger.warn({ err, date: dateStr }, "Failed to save day to DB");
+  }
+}
+
+/** Load a day's store rows from the DB. Returns null if not found. */
+async function loadDayFromDB(dateStr: string): Promise<StoreRow[] | null> {
+  try {
+    const rows = await db.select().from(storeDailyMetricsTable)
+      .where(eq(storeDailyMetricsTable.date, dateStr));
+    if (rows.length === 0) return null;
+    return rows.map(r => ({
+      store:           r.store,
+      clusterCode:     r.clusterCode,
+      clusterName:     r.clusterName,
+      date:            r.date,
+      completedOrders: r.completedOrders,
+      avgInstoreTime:  r.avgInstoreTime,
+      avgU2o:          r.avgU2o,
+      avgPackingTime:  r.avgPackingTime,
+      ppi:             r.ppi,
+      pat:             r.pat,
+    }));
+  } catch (err) {
+    logger.warn({ err, date: dateStr }, "Failed to load day from DB");
+    return null;
+  }
+}
+
+/** Pre-load the last N past days from DB into memory (no Retool calls). */
+async function preloadFromDB(days = 7): Promise<void> {
+  const today = new Date().toLocaleDateString("en-CA", { timeZone: "Asia/Kolkata" });
+  const cutoff = new Date();
+  cutoff.setDate(cutoff.getDate() - days);
+  const cutoffStr = cutoff.toLocaleDateString("en-CA", { timeZone: "Asia/Kolkata" });
+  try {
+    const rows = await db.select().from(storeDailyMetricsTable)
+      .where(and(
+        gte(storeDailyMetricsTable.date, cutoffStr),
+        lte(storeDailyMetricsTable.date, today),
+      ));
+    // Group by date
+    const byDate = new Map<string, StoreRow[]>();
+    for (const r of rows) {
+      if (!byDate.has(r.date)) byDate.set(r.date, []);
+      byDate.get(r.date)!.push({
+        store: r.store, clusterCode: r.clusterCode, clusterName: r.clusterName,
+        date: r.date, completedOrders: r.completedOrders, avgInstoreTime: r.avgInstoreTime,
+        avgU2o: r.avgU2o, avgPackingTime: r.avgPackingTime, ppi: r.ppi, pat: r.pat,
+      });
+    }
+    for (const [date, stores] of byDate) {
+      if (date === today) continue; // today is always re-fetched from Retool
+      dayCache.set(date, { rawRows: [], stores, fetchedAt: new Date() });
+    }
+    logger.info({ datesLoaded: byDate.size }, "Historical days pre-loaded from DB");
+  } catch (err) {
+    logger.warn({ err }, "Failed to pre-load from DB");
+  }
+}
+
 // ── Inflight lock: prevents duplicate concurrent fetches for the same date ─
 const inflightFetches = new Map<string, Promise<DayCache>>();
 
-// ── Get (or fetch) a day from cache ───────────────────────────────────────
+// ── Get (or fetch) a day from cache → DB → Retool ─────────────────────────
 async function getDay(dateStr: string, forceRefresh = false): Promise<DayCache> {
   const today = new Date().toLocaleDateString("en-CA", { timeZone: "Asia/Kolkata" });
   const isToday = dateStr === today;
@@ -338,7 +434,18 @@ async function getDay(dateStr: string, forceRefresh = false): Promise<DayCache> 
     if (age < 60) return existing;
   }
 
-  // If a fetch for this date is already in progress, wait for it instead of firing another
+  // For past dates: try DB before hitting Retool
+  if (!isToday && !forceRefresh) {
+    const dbStores = await loadDayFromDB(dateStr);
+    if (dbStores && dbStores.length > 0) {
+      const entry: DayCache = { rawRows: [], stores: dbStores, fetchedAt: new Date() };
+      dayCache.set(dateStr, entry);
+      logger.info({ date: dateStr, storeCount: dbStores.length }, "Day loaded from DB cache");
+      return entry;
+    }
+  }
+
+  // If a fetch for this date is already in progress, wait for it
   const inflight = inflightFetches.get(dateStr);
   if (inflight && !forceRefresh) return inflight;
 
@@ -350,6 +457,8 @@ async function getDay(dateStr: string, forceRefresh = false): Promise<DayCache> 
     dayCache.set(dateStr, entry);
     inflightFetches.delete(dateStr);
     logger.info({ date: dateStr, storeCount: storeRows.length }, "Retool data cached");
+    // Persist to DB (fire-and-forget, don't block the response)
+    saveDayToDB(dateStr, storeRows).catch(() => {});
     return entry;
   })();
 
@@ -373,6 +482,8 @@ async function refreshToday(): Promise<void> {
   }
 }
 
+// Pre-load DB on startup (instant, no Retool calls for past days)
+preloadFromDB(7).catch(() => {});
 refreshToday();
 setInterval(refreshToday, 60_000);
 

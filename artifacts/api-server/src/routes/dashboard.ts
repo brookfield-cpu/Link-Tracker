@@ -322,6 +322,9 @@ function processRawRows(retoolRows: Record<string, unknown>[], dateStr: string):
   return { rawRows, storeRows };
 }
 
+// ── Inflight lock: prevents duplicate concurrent fetches for the same date ─
+const inflightFetches = new Map<string, Promise<DayCache>>();
+
 // ── Get (or fetch) a day from cache ───────────────────────────────────────
 async function getDay(dateStr: string, forceRefresh = false): Promise<DayCache> {
   const today = new Date().toLocaleDateString("en-CA", { timeZone: "Asia/Kolkata" });
@@ -335,13 +338,23 @@ async function getDay(dateStr: string, forceRefresh = false): Promise<DayCache> 
     if (age < 60) return existing;
   }
 
-  logger.info({ date: dateStr }, "Fetching Retool data…");
-  const retoolRows = await fetchRetoolRawRows(dateStr, dateStr);
-  const { rawRows, storeRows } = processRawRows(retoolRows, dateStr);
-  const entry: DayCache = { rawRows, stores: storeRows, fetchedAt: new Date() };
-  dayCache.set(dateStr, entry);
-  logger.info({ date: dateStr, storeCount: storeRows.length }, "Retool data cached");
-  return entry;
+  // If a fetch for this date is already in progress, wait for it instead of firing another
+  const inflight = inflightFetches.get(dateStr);
+  if (inflight && !forceRefresh) return inflight;
+
+  const fetchPromise = (async (): Promise<DayCache> => {
+    logger.info({ date: dateStr }, "Fetching Retool data…");
+    const retoolRows = await fetchRetoolRawRows(dateStr, dateStr);
+    const { rawRows, storeRows } = processRawRows(retoolRows, dateStr);
+    const entry: DayCache = { rawRows, stores: storeRows, fetchedAt: new Date() };
+    dayCache.set(dateStr, entry);
+    inflightFetches.delete(dateStr);
+    logger.info({ date: dateStr, storeCount: storeRows.length }, "Retool data cached");
+    return entry;
+  })();
+
+  inflightFetches.set(dateStr, fetchPromise);
+  return fetchPromise;
 }
 
 // ── Startup + periodic refresh of today ───────────────────────────────────
@@ -519,16 +532,17 @@ router.get("/dashboard/history", async (req, res) => {
   }
 
   try {
-    // Fetch all dates concurrently (parallel, so total time ≈ one day's fetch time)
+    // Fetch dates SEQUENTIALLY to avoid overwhelming Retool with parallel auth+batch requests.
+    // Cached dates return instantly; only uncached dates cost time (~26s each).
     const allDays: Record<string, StoreRow[]> = {};
-    await Promise.all(dates.map(async (d) => {
+    for (const d of dates) {
       try {
         const day = await getDay(d);
         allDays[d] = day.stores;
       } catch {
         allDays[d] = [];
       }
-    }));
+    }
 
     // Build store × date matrix
     const storeSet = new Set<string>();
@@ -555,12 +569,14 @@ router.get("/dashboard/history", async (req, res) => {
   }
 });
 
-// Pre-fetch yesterday when server starts
+// Pre-warm last 7 days sequentially after today's fetch completes
 setTimeout(async () => {
-  const yesterday = new Date();
-  yesterday.setDate(yesterday.getDate() - 1);
-  const yStr = yesterday.toLocaleDateString("en-CA", { timeZone: "Asia/Kolkata" });
-  try { await getDay(yStr); } catch { /* ignore */ }
-}, 35_000); // after today's fetch completes
+  for (let i = 1; i <= 7; i++) {
+    const d = new Date();
+    d.setDate(d.getDate() - i);
+    const dStr = d.toLocaleDateString("en-CA", { timeZone: "Asia/Kolkata" });
+    try { await getDay(dStr); } catch { /* ignore */ }
+  }
+}, 35_000);
 
 export default router;

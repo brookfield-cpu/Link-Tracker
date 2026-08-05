@@ -18,3 +18,4 @@
 //   export type Post = typeof postsTable.$inferSelect;
 
 export * from "./store-daily-metrics";
+export * from "./store-hourly-metrics";

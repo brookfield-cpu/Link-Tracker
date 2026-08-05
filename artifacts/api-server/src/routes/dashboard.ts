@@ -1,6 +1,6 @@
 import { Router } from "express";
 import { logger } from "../lib/logger";
-import { db, storeDailyMetricsTable } from "@workspace/db";
+import { db, storeDailyMetricsTable, storeHourlyMetricsTable } from "@workspace/db";
 import { eq, and, gte, lte, sql } from "drizzle-orm";
 
 const router = Router();
@@ -56,13 +56,27 @@ interface StoreRow {
   pat: number;
 }
 
+// ── Hourly aggregated type ────────────────────────────────────────────────
+interface StoreHourlyRow {
+  store: string;
+  clusterCode: string;
+  clusterName: string;
+  date: string;
+  hour: number;          // 0–23 IST
+  orders: number;
+  units: number;
+  avgInstoreTime: number | null;
+  u2o: number;
+}
+
 // ── Caches ────────────────────────────────────────────────────────────────
 interface DayCache {
   rawRows: RawRow[];
   stores: StoreRow[];
   fetchedAt: Date;
 }
-const dayCache = new Map<string, DayCache>();   // key = "YYYY-MM-DD"
+const dayCache    = new Map<string, DayCache>();         // key = "YYYY-MM-DD"
+const hourlyCache = new Map<string, StoreHourlyRow[]>(); // key = "YYYY-MM-DD"
 let refreshing = false;
 let lastError: string | null = null;
 
@@ -343,6 +357,40 @@ function processRawRows(retoolRows: Record<string, unknown>[], dateStr: string):
   return { rawRows, storeRows };
 }
 
+// ── Hourly aggregation helper ─────────────────────────────────────────────
+
+/** Compute per-store per-hour metrics from raw order rows. */
+function computeHourlyRows(rawRows: RawRow[], dateStr: string): StoreHourlyRow[] {
+  type Slot = { instoreSum: number; instoreCount: number; orders: Set<string>; orderCount: number; unitsSum: number };
+  const storeHourMap: Record<string, Record<number, Slot>> = {};
+
+  for (const row of rawRows) {
+    if (!storeHourMap[row.store]) storeHourMap[row.store] = {};
+    const h = row.hourIST;
+    if (!storeHourMap[row.store][h]) {
+      storeHourMap[row.store][h] = { instoreSum: 0, instoreCount: 0, orders: new Set(), orderCount: 0, unitsSum: 0 };
+    }
+    const slot = storeHourMap[row.store][h];
+    if (row.orderId) slot.orders.add(row.orderId); else slot.orderCount++;
+    if (row.instoreMinutes !== null && row.instoreMinutes >= 0) { slot.instoreSum += row.instoreMinutes; slot.instoreCount++; }
+    if (row.units > 0) slot.unitsSum += row.units;
+  }
+
+  const result: StoreHourlyRow[] = [];
+  for (const [store, hours] of Object.entries(storeHourMap)) {
+    const cluster = getCluster(store);
+    for (const [hStr, slot] of Object.entries(hours)) {
+      const hour    = Number(hStr);
+      const orders  = slot.orders.size + slot.orderCount;
+      const units   = slot.unitsSum;
+      const avgInstoreTime = slot.instoreCount > 0 ? Math.round((slot.instoreSum / slot.instoreCount) * 100) / 100 : null;
+      const u2o     = orders > 0 ? Math.round((units / orders) * 100) / 100 : 0;
+      result.push({ store, clusterCode: cluster.code, clusterName: cluster.name, date: dateStr, hour, orders, units, avgInstoreTime: avgInstoreTime ?? 0, u2o });
+    }
+  }
+  return result;
+}
+
 // ── DB persistence helpers ─────────────────────────────────────────────────
 
 /** Save a full day's store rows to the DB (upsert by date+store). */
@@ -405,6 +453,62 @@ async function loadDayFromDB(dateStr: string): Promise<StoreRow[] | null> {
   }
 }
 
+/** Save a day's hourly rows to the DB (upsert by date+store+hour). */
+async function saveHourlyToDB(dateStr: string, rows: StoreHourlyRow[]): Promise<void> {
+  if (rows.length === 0) return;
+  try {
+    await db.insert(storeHourlyMetricsTable).values(
+      rows.map(r => ({
+        date:           dateStr,
+        store:          r.store,
+        clusterCode:    r.clusterCode,
+        clusterName:    r.clusterName,
+        hour:           r.hour,
+        orders:         r.orders,
+        units:          r.units,
+        avgInstoreTime: r.avgInstoreTime ?? 0,
+        u2o:            r.u2o,
+        fetchedAt:      new Date(),
+      }))
+    ).onConflictDoUpdate({
+      target: [storeHourlyMetricsTable.date, storeHourlyMetricsTable.store, storeHourlyMetricsTable.hour],
+      set: {
+        orders:         sql`excluded.orders`,
+        units:          sql`excluded.units`,
+        avgInstoreTime: sql`excluded.avg_instore_time`,
+        u2o:            sql`excluded.u2o`,
+        fetchedAt:      sql`now()`,
+      },
+    });
+    logger.info({ date: dateStr, rowCount: rows.length }, "Hourly data saved to DB");
+  } catch (err) {
+    logger.warn({ err, date: dateStr }, "Failed to save hourly data to DB");
+  }
+}
+
+/** Load hourly rows for a date from the DB. Returns null if not found. */
+async function loadHourlyFromDB(dateStr: string): Promise<StoreHourlyRow[] | null> {
+  try {
+    const rows = await db.select().from(storeHourlyMetricsTable)
+      .where(eq(storeHourlyMetricsTable.date, dateStr));
+    if (rows.length === 0) return null;
+    return rows.map(r => ({
+      store:          r.store,
+      clusterCode:    r.clusterCode,
+      clusterName:    r.clusterName,
+      date:           r.date,
+      hour:           r.hour,
+      orders:         r.orders,
+      units:          r.units,
+      avgInstoreTime: r.avgInstoreTime,
+      u2o:            r.u2o,
+    }));
+  } catch (err) {
+    logger.warn({ err, date: dateStr }, "Failed to load hourly data from DB");
+    return null;
+  }
+}
+
 /** Pre-load the last N past days from DB into memory (no Retool calls). */
 async function preloadFromDB(days = 7): Promise<void> {
   const today = new Date().toLocaleDateString("en-CA", { timeZone: "Asia/Kolkata" });
@@ -412,14 +516,14 @@ async function preloadFromDB(days = 7): Promise<void> {
   cutoff.setDate(cutoff.getDate() - days);
   const cutoffStr = cutoff.toLocaleDateString("en-CA", { timeZone: "Asia/Kolkata" });
   try {
-    const rows = await db.select().from(storeDailyMetricsTable)
+    // Load daily summaries
+    const dailyRows = await db.select().from(storeDailyMetricsTable)
       .where(and(
         gte(storeDailyMetricsTable.date, cutoffStr),
         lte(storeDailyMetricsTable.date, today),
       ));
-    // Group by date
     const byDate = new Map<string, StoreRow[]>();
-    for (const r of rows) {
+    for (const r of dailyRows) {
       if (!byDate.has(r.date)) byDate.set(r.date, []);
       byDate.get(r.date)!.push({
         store: r.store, clusterCode: r.clusterCode, clusterName: r.clusterName,
@@ -428,10 +532,31 @@ async function preloadFromDB(days = 7): Promise<void> {
       });
     }
     for (const [date, stores] of byDate) {
-      if (date === today) continue; // today is always re-fetched from Retool
+      if (date === today) continue;
       dayCache.set(date, { rawRows: [], stores, fetchedAt: new Date() });
     }
-    logger.info({ datesLoaded: byDate.size }, "Historical days pre-loaded from DB");
+
+    // Load hourly data
+    const hourlyRows = await db.select().from(storeHourlyMetricsTable)
+      .where(and(
+        gte(storeHourlyMetricsTable.date, cutoffStr),
+        lte(storeHourlyMetricsTable.date, today),
+      ));
+    const hourlyByDate = new Map<string, StoreHourlyRow[]>();
+    for (const r of hourlyRows) {
+      if (!hourlyByDate.has(r.date)) hourlyByDate.set(r.date, []);
+      hourlyByDate.get(r.date)!.push({
+        store: r.store, clusterCode: r.clusterCode, clusterName: r.clusterName,
+        date: r.date, hour: r.hour, orders: r.orders, units: r.units,
+        avgInstoreTime: r.avgInstoreTime, u2o: r.u2o,
+      });
+    }
+    for (const [date, rows] of hourlyByDate) {
+      if (date === today) continue;
+      hourlyCache.set(date, rows);
+    }
+
+    logger.info({ datesLoaded: byDate.size, hourlyDatesLoaded: hourlyByDate.size }, "Historical days pre-loaded from DB");
   } catch (err) {
     logger.warn({ err }, "Failed to pre-load from DB");
   }
@@ -476,8 +601,12 @@ async function getDay(dateStr: string, forceRefresh = false): Promise<DayCache> 
     dayCache.set(dateStr, entry);
     inflightFetches.delete(dateStr);
     logger.info({ date: dateStr, storeCount: storeRows.length }, "Retool data cached");
-    // Persist to DB (fire-and-forget, don't block the response)
+    // Compute + cache hourly rows in memory
+    const hourlyRows = computeHourlyRows(rawRows, dateStr);
+    hourlyCache.set(dateStr, hourlyRows);
+    // Persist daily + hourly to DB (fire-and-forget)
     saveDayToDB(dateStr, storeRows).catch(() => {});
+    saveHourlyToDB(dateStr, hourlyRows).catch(() => {});
     return entry;
   })();
 
@@ -602,38 +731,44 @@ router.get("/dashboard/hourly", async (req, res) => {
 
   try {
     const day = await getDay(dateStr);
-    let rawRows = day.rawRows;
-    if (filterStores) rawRows = rawRows.filter(r => filterStores.has(r.store));
 
-    // Group by store → area → hour
-    const storeMap: Record<string, { store: string; area: string; clusterCode: string; hours: Record<number, { instoreSum: number; instoreCount: number; orders: Set<string>; orderCount: number; unitsSum: number }> }> = {};
+    // ── If we have raw rows in memory (today / freshly fetched), compute on-the-fly ──
+    // ── Otherwise fall back to hourlyCache (memory) → DB → empty ──────────────────
+    let hourlyRows: StoreHourlyRow[];
 
-    for (const row of rawRows) {
-      if (!storeMap[row.store]) {
-        storeMap[row.store] = { store: row.store, area: row.area, clusterCode: getCluster(row.store).code, hours: {} };
-      }
-      const h = row.hourIST;
-      if (!storeMap[row.store].hours[h]) {
-        storeMap[row.store].hours[h] = { instoreSum: 0, instoreCount: 0, orders: new Set(), orderCount: 0, unitsSum: 0 };
-      }
-      const slot = storeMap[row.store].hours[h];
-      if (row.orderId) slot.orders.add(row.orderId); else slot.orderCount++;
-      if (row.instoreMinutes !== null && row.instoreMinutes >= 0) { slot.instoreSum += row.instoreMinutes; slot.instoreCount++; }
-      if (row.units > 0) slot.unitsSum += row.units;
+    if (day.rawRows.length > 0) {
+      hourlyRows = computeHourlyRows(day.rawRows, dateStr);
+      // Keep hourlyCache warm for today
+      hourlyCache.set(dateStr, hourlyRows);
+    } else if (hourlyCache.has(dateStr)) {
+      hourlyRows = hourlyCache.get(dateStr)!;
+    } else {
+      // Try DB for past dates not yet in memory
+      const dbRows = await loadHourlyFromDB(dateStr);
+      hourlyRows = dbRows ?? [];
+      if (dbRows) hourlyCache.set(dateStr, dbRows);
     }
 
-    const result = Object.values(storeMap).map(({ store, area, clusterCode, hours }) => {
-      const hourData: Record<number, { instoreTime: number | null; orders: number; units: number; u2o: number }> = {};
-      for (const [h, slot] of Object.entries(hours)) {
-        const orders = slot.orders.size + slot.orderCount;
-        const instoreTime = slot.instoreCount > 0 ? Math.round((slot.instoreSum / slot.instoreCount) * 100) / 100 : null;
-        const units = slot.unitsSum;
-        const u2o = orders > 0 ? Math.round((units / orders) * 100) / 100 : 0;
-        hourData[Number(h)] = { instoreTime, orders, units, u2o };
-      }
-      return { store, area, clusterCode, date: dateStr, hours: hourData };
-    });
+    if (filterStores) hourlyRows = hourlyRows.filter(r => filterStores.has(r.store));
 
+    // Reshape into the same per-store { hours: { [h]: { instoreTime, orders, units, u2o } } } shape
+    const storeMap = new Map<string, { store: string; clusterCode: string; hours: Record<number, { instoreTime: number | null; orders: number; units: number; u2o: number }> }>();
+
+    for (const r of hourlyRows) {
+      if (!storeMap.has(r.store)) {
+        storeMap.set(r.store, { store: r.store, clusterCode: r.clusterCode, hours: {} });
+      }
+      storeMap.get(r.store)!.hours[r.hour] = {
+        instoreTime: r.avgInstoreTime > 0 ? r.avgInstoreTime : null,
+        orders: r.orders,
+        units: r.units,
+        u2o: r.u2o,
+      };
+    }
+
+    const result = [...storeMap.values()].map(({ store, clusterCode, hours }) => ({
+      store, clusterCode, date: dateStr, hours,
+    }));
     result.sort((a, b) => a.store.localeCompare(b.store));
     res.json({ date: dateStr, stores: result });
   } catch (err) {
